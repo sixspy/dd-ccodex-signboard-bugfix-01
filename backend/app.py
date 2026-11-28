@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from assets_svc import router as assets_router
 from audit_svc import router as audit_router
 from auth import router as auth_router
+from compliance_svc import router as compliance_router
 from dashboard_svc import router as dashboard_router
 from db import FRONTEND, PRODUCT_META, init_db
 from evaluate_svc import router as evaluate_router
@@ -52,6 +53,7 @@ for r in (
     history_router,
     locks_router,
     audit_router,
+    compliance_router,
     stubs_router,
 ):
     app.include_router(r)

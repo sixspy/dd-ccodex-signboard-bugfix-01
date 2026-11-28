@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Header
 
 from auth import current_user
+from compliance_svc import screen_gate, zone_verdict
 from db import PRODUCT_META, connect
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -26,6 +27,19 @@ def dashboard(authorization: str | None = Header(default=None)):
         overrides = conn.execute(
             "SELECT COUNT(*) c FROM overrides WHERE official=1 AND active=1"
         ).fetchone()["c"]
+        zone_rows = conn.execute(
+            "SELECT zone_type, risk_level FROM zones"
+        ).fetchall()
+        screen_rows = conn.execute(
+            "SELECT s.status screen_status, z.zone_type, z.risk_level FROM screens s JOIN zones z ON z.id=s.zone_id"
+        ).fetchall()
+    risk_blocked_zones = sum(
+        1 for z in zone_rows if not zone_verdict(z["zone_type"], z["risk_level"])["compliant"]
+    )
+    gate_blocked_screens = sum(
+        1 for s in screen_rows
+        if not screen_gate(s["screen_status"], s["zone_type"], s["risk_level"])["publishable"]
+    )
     return {
         "product": PRODUCT_META["name"],
         "domain": PRODUCT_META["domain"],
@@ -38,4 +52,6 @@ def dashboard(authorization: str | None = Header(default=None)):
         "open_shadows": shadows,
         "panic_events": panics,
         "active_overrides": overrides,
+        "risk_blocked_zones": risk_blocked_zones,
+        "gate_blocked_screens": gate_blocked_screens,
     }

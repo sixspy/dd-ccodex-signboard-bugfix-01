@@ -1,4 +1,9 @@
-"""写入短锁，防并发双写。"""
+"""写入短锁，防并发双写。
+
+BUGFIX-01：原 acquire 是「先读再 upsert」，两个会话在同一竞态窗内都能读到空位，
+再各自 upsert 覆盖，造成无锁双成。改为单条「条件 upsert」原子抢占：
+只有空位、已过期、或本持有者续期时才写入；否则视为争用失败（409）。
+"""
 from __future__ import annotations
 
 import time
@@ -10,21 +15,23 @@ from db import connect
 router = APIRouter(prefix="/api/locks", tags=["locks"])
 
 
-def acquire(lock_key: str, holder: str, ttl_sec: int = 20) -> None:
+def try_acquire(lock_key: str, holder: str, ttl_sec: int = 20) -> bool:
+    """原子尝试抢占；成功返回 True，被他人有效持有返回 False。"""
     now = time.time()
     with connect() as conn:
-        row = conn.execute(
-            "SELECT holder, expires_at FROM write_locks WHERE lock_key=?",
-            (lock_key,),
-        ).fetchone()
-        if row and row["expires_at"] > now and row["holder"] != holder:
-            raise HTTPException(409, f"资源锁定中：{row['holder']}")
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO write_locks(lock_key,holder,expires_at) VALUES(?,?,?) "
-            "ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder, expires_at=excluded.expires_at",
-            (lock_key, holder, now + ttl_sec),
+            "ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder, expires_at=excluded.expires_at "
+            "WHERE write_locks.expires_at <= ? OR write_locks.holder = excluded.holder",
+            (lock_key, holder, now + ttl_sec, now),
         )
         conn.commit()
+        return cur.rowcount > 0
+
+
+def acquire(lock_key: str, holder: str, ttl_sec: int = 20) -> None:
+    if not try_acquire(lock_key, holder, ttl_sec):
+        raise HTTPException(409, f"资源争用：{lock_key} 由他人持有")
 
 
 def release(lock_key: str, holder: str) -> None:
@@ -52,5 +59,7 @@ def api_release(body: dict, authorization: str | None = Header(default=None)):
     user = current_user(authorization)
     require_writer(user)
     key = (body.get("lock_key") or "").strip()
+    if not key:
+        raise HTTPException(400, "缺少 lock_key")
     release(key, user["username"])
     return {"ok": True}

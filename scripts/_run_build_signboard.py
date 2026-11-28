@@ -131,6 +131,7 @@ python scripts/count_loc.py
     w("backend/policies.py", svc.POLICIES)
     w("backend/locks.py", svc.LOCKS)
     w("backend/audit_svc.py", svc.AUDIT)
+    w("backend/compliance_svc.py", svc.COMPLIANCE)
     w("backend/dashboard_svc.py", biz.DASHBOARD)
     w("backend/assets_svc.py", biz.ASSETS)
     w("backend/screens_svc.py", biz.SCREENS)

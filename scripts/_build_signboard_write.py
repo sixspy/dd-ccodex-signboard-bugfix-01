@@ -13,7 +13,12 @@ from audit_svc import write_audit, write_history
 from auth import current_user, require_writer
 from db import connect, rows_to_list
 from locks import acquire, release
-from policies import assert_playlist_ready, assert_screen_online, assert_window_open
+from policies import (
+    assert_playlist_ready,
+    assert_screen_online,
+    assert_window_open,
+    assert_zone_risk_for_outdoor,
+)
 from validators import require_positive_int, require_title
 
 router = APIRouter(prefix="/api/publish", tags=["publish"])
@@ -68,7 +73,19 @@ def _load_refs(conn, screen_id, playlist_id, window_id):
     assert_screen_online(screen["status"])
     assert_playlist_ready(playlist["status"])
     assert_window_open(window["status"])
+    _assert_screen_zone_risk(conn, screen)
     return screen, playlist, window
+
+
+def _assert_screen_zone_risk(conn, screen) -> None:
+    """发布闸：按库内分区快照联检分区类型 × 风险，拒不认请求体自报字段。
+
+    低风险室外（风险 < 3）视为未合规，甲/乙两条发布路径都不得放行，避免假绿。
+    """
+    zone = conn.execute("SELECT * FROM zones WHERE id=?", (screen["zone_id"],)).fetchone()
+    if not zone:
+        raise HTTPException(409, "屏幕所属分区缺失，禁止发布")
+    assert_zone_risk_for_outdoor(zone["zone_type"], zone["risk_level"])
 
 
 @router.post("/official")
@@ -710,6 +727,7 @@ from fastapi.staticfiles import StaticFiles
 from assets_svc import router as assets_router
 from audit_svc import router as audit_router
 from auth import router as auth_router
+from compliance_svc import router as compliance_router
 from dashboard_svc import router as dashboard_router
 from db import FRONTEND, PRODUCT_META, init_db
 from evaluate_svc import router as evaluate_router
@@ -753,6 +771,7 @@ for r in (
     history_router,
     locks_router,
     audit_router,
+    compliance_router,
     stubs_router,
 ):
     app.include_router(r)

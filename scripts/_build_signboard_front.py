@@ -450,18 +450,39 @@ const {title.replace("-", "").title().replace(" ", "")}Comp = {{
 VIEWS = {}
 
 VIEWS["dashboard_view.js"] = r'''
-app.component("dashboard-view", {
+window.SB_VIEWS = window.SB_VIEWS || {};
+window.SB_VIEWS["dashboard-view"] = {
   template: `
-  <div class="panel">
-    <h2>总览</h2>
-    <p class="lead">{{ meta.skeleton || "加载中…" }}</p>
-    <div class="stats">
-      <div class="stat" v-for="s in cards" :key="s.k"><b>{{ s.v }}</b><span>{{ s.l }}</span></div>
+  <div>
+    <div class="panel">
+      <h2>总览</h2>
+      <p class="lead">{{ meta.skeleton || "加载中…" }}</p>
+      <div class="stats">
+        <div class="stat" v-for="s in cards" :key="s.k" :class="{ bad: s.alert }"><b>{{ s.v }}</b><span>{{ s.l }}</span></div>
+      </div>
+    </div>
+    <div class="panel" v-if="alerts.length">
+      <h3>风险告警</h3>
+      <p class="lead">来源后端 /api/compliance/*：低风险室外分区与受影响屏幕须抬风险后重新发布。</p>
+      <table>
+        <thead><tr><th>对象</th><th>分区</th><th>类型</th><th>风险</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr v-for="a in alerts" :key="a.key">
+            <td>{{ a.name }}</td><td>{{ a.zone }}</td><td>{{ a.zone_type }}</td>
+            <td>{{ a.risk_level }}</td>
+            <td><span class="badge bad">{{ a.label }}</span></td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </div>`,
-  data() { return { meta: {}, cards: [] }; },
+  data() { return { meta: {}, cards: [], alerts: [] }; },
   async mounted() {
-    const d = await SB.api("/api/dashboard");
+    const [d, zones, screens] = await Promise.all([
+      SB.api("/api/dashboard"),
+      SB.api("/api/compliance/zones"),
+      SB.api("/api/compliance/screens"),
+    ]);
     this.meta = d;
     this.cards = [
       { k: "screens", l: "屏幕总数", v: d.screens },
@@ -470,18 +491,28 @@ app.component("dashboard-view", {
       { k: "pubs", l: "正式发布", v: d.official_publications },
       { k: "shadows", l: "待升正影子", v: d.open_shadows },
       { k: "ov", l: "生效覆盖", v: d.active_overrides },
+      { k: "risk_zones", l: "风险阻断分区", v: d.risk_blocked_zones, alert: d.risk_blocked_zones > 0 },
+      { k: "gate_screens", l: "发布闸阻断屏幕", v: d.gate_blocked_screens, alert: d.gate_blocked_screens > 0 },
     ];
+    const zAlerts = zones.items
+      .filter(z => !z.compliant)
+      .map(z => ({ key: "z" + z.zone_id, name: z.code + " " + z.title, zone: z.code, zone_type: z.zone_type_label || z.zone_type, risk_level: z.risk_level, label: "分区风险阻断" }));
+    const sAlerts = screens.items
+      .filter(s => !s.publishable && !s.compliant)
+      .map(s => ({ key: "s" + s.screen_id, name: s.screen_code + " " + s.screen_title, zone: s.zone_code, zone_type: s.zone_type, risk_level: s.risk_level, label: "发布闸阻断" }));
+    this.alerts = zAlerts.concat(sAlerts);
   }
-});
+};
 '''
 
 VIEWS["zones_view.js"] = r'''
-app.component("zones-view", {
+window.SB_VIEWS = window.SB_VIEWS || {};
+window.SB_VIEWS["zones-view"] = {
   template: `
   <div>
     <div class="panel">
       <h2>楼宇分区</h2>
-      <p class="lead">分区约束风险等级与可发布屏幕范围。</p>
+      <p class="lead">分区约束风险等级与可发布屏幕范围。室外风险不得低于三级，低于则整笔拒写。</p>
       <div class="row-form">
         <input v-model="form.code" placeholder="编码" />
         <input v-model="form.title" placeholder="标题" />
@@ -495,54 +526,85 @@ app.component("zones-view", {
         <input v-model.number="form.risk_level" type="number" min="1" max="5" placeholder="风险" />
         <button class="primary" @click="create">新建分区</button>
       </div>
+      <p class="hint">室外分区风险须 ≥ 3；低于三级的提交会被整笔拒写（分区正式册零增）。</p>
       <p class="err" v-if="error">{{ error }}</p>
+      <p v-if="msg" class="ok">{{ msg }}</p>
     </div>
     <div class="panel">
+      <h3>分区合规灯</h3>
+      <p class="lead">灯色取自后端 /api/compliance/zones，与分区创建口、发布闸共用同一「类型 × 风险」口径。</p>
       <table>
-        <thead><tr><th>编码</th><th>标题</th><th>类型</th><th>风险</th><th>楼层</th></tr></thead>
+        <thead><tr><th>编码</th><th>标题</th><th>类型</th><th>风险</th><th>合规灯</th><th>说明</th><th>楼层</th></tr></thead>
         <tbody>
           <tr v-for="z in items" :key="z.id">
             <td>{{ z.code }}</td><td>{{ z.title }}</td><td>{{ z.zone_type_label }}</td>
-            <td>{{ z.risk_label }}</td><td>{{ z.floor_label || "—" }}</td>
+            <td>{{ z.risk_label }}</td>
+            <td><span class="badge" :class="z.compliant ? '' : 'bad'">{{ z.compliant ? "合规" : "阻断" }}</span></td>
+            <td>{{ z.reason }}</td>
+            <td>{{ z.floor_label || "—" }}</td>
           </tr>
         </tbody>
       </table>
     </div>
   </div>`,
-  data() { return { items: [], error: "", form: { code: "", title: "", zone_type: "lobby", risk_level: 2 } }; },
+  data() { return { items: [], error: "", msg: "", form: { code: "", title: "", zone_type: "lobby", risk_level: 2 } }; },
   async mounted() { await this.reload(); },
   methods: {
-    async reload() { this.items = (await SB.api("/api/zones")).items; },
+    async reload() {
+      const [zones, lamps] = await Promise.all([
+        SB.api("/api/zones"),
+        SB.api("/api/compliance/zones"),
+      ]);
+      const byId = {};
+      lamps.items.forEach(l => { byId[l.zone_id] = l; });
+      this.items = zones.items.map(z => Object.assign({}, z, byId[z.id] || { compliant: true, reason: "" }));
+    },
     async create() {
-      this.error = "";
-      try { await SB.api("/api/zones", { method: "POST", body: JSON.stringify(this.form) }); await this.reload(); }
-      catch (e) { this.error = e.message; }
+      this.error = ""; this.msg = "";
+      try {
+        await SB.api("/api/zones", { method: "POST", body: JSON.stringify(this.form) });
+        this.msg = "分区已创建";
+        this.form.code = ""; this.form.title = "";
+        await this.reload();
+      } catch (e) {
+        this.error = e.message;
+      }
     }
   }
-});
+};
 '''
 
 VIEWS["screens_view.js"] = r'''
-app.component("screens-view", {
+window.SB_VIEWS = window.SB_VIEWS || {};
+window.SB_VIEWS["screens-view"] = {
   template: `
   <div class="panel">
     <h2>屏幕台账</h2>
     <p class="lead">物理终端绑定分区、分辨率与在线状态。</p>
     <table>
-      <thead><tr><th>编码</th><th>标题</th><th>分区</th><th>分辨率</th><th>状态</th><th>风险</th></tr></thead>
+      <thead><tr><th>编码</th><th>标题</th><th>分区</th><th>分辨率</th><th>状态</th><th>风险</th><th>发布闸灯</th></tr></thead>
       <tbody>
         <tr v-for="s in items" :key="s.id">
           <td>{{ s.code }}</td><td>{{ s.title }}</td><td>{{ s.zone_title }}</td>
           <td>{{ s.resolution }}</td>
           <td><span class="badge" :class="s.status==='online'?'':(s.status==='maintenance'?'bad':'warn')">{{ s.status_label }}</span></td>
           <td>{{ s.risk_level }}</td>
+          <td><span class="badge" :class="s.publishable ? '' : 'bad'">{{ s.publishable ? "放行" : "阻断" }}</span></td>
         </tr>
       </tbody>
     </table>
   </div>`,
   data() { return { items: [] }; },
-  async mounted() { this.items = (await SB.api("/api/screens")).items; }
-});
+  async mounted() {
+    const [screens, lamps] = await Promise.all([
+      SB.api("/api/screens"),
+      SB.api("/api/compliance/screens"),
+    ]);
+    const byId = {};
+    lamps.items.forEach(l => { byId[l.screen_id] = l; });
+    this.items = screens.items.map(s => Object.assign({}, s, { publishable: (byId[s.id] || {}).publishable !== false }));
+  }
+};
 '''
 
 VIEWS["assets_view.js"] = r'''
@@ -630,15 +692,16 @@ app.component("windows-view", {
 '''
 
 VIEWS["publish_view.js"] = r'''
-app.component("publish-view", {
+window.SB_VIEWS = window.SB_VIEWS || {};
+window.SB_VIEWS["publish-view"] = {
   template: `
   <div class="two-col">
     <div>
       <div class="panel">
         <h2>发布上屏</h2>
-        <p class="lead">甲：正式事务直写；乙：影子草案再升正。两边不得混用。</p>
+        <p class="lead">甲：正式事务直写；乙：影子草案再升正。两边不得混用。发布闸按库内分区快照联检「类型 × 风险」，低风险室外不得假绿。</p>
         <div class="row-form">
-          <input v-model.number="form.screen_id" type="number" placeholder="屏幕ID" />
+          <input v-model.number="form.screen_id" type="number" placeholder="屏幕ID" @change="refreshGate" />
           <input v-model.number="form.playlist_id" type="number" placeholder="清单ID" />
           <input v-model.number="form.window_id" type="number" placeholder="时段ID" />
           <input v-model="form.summary" placeholder="摘要" />
@@ -651,6 +714,23 @@ app.component("publish-view", {
         </div>
         <p class="err" v-if="error">{{ error }}</p>
         <p v-if="msg">{{ msg }}</p>
+      </div>
+      <div class="panel" v-if="gate">
+        <h3>发布闸灯</h3>
+        <p class="lead">选中的屏幕所属分区合规状态（后端 /api/compliance/screens）。</p>
+        <table>
+          <thead><tr><th>屏幕</th><th>分区</th><th>类型</th><th>风险</th><th>闸灯</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>{{ gate.screen_code || gate.screen_id }}</td>
+              <td>{{ gate.zone_code }}</td>
+              <td>{{ gate.zone_type }}</td>
+              <td>{{ gate.risk_level }}</td>
+              <td><span class="badge" :class="gate.publishable ? '' : 'bad'">{{ gate.publishable ? "放行" : "阻断" }}</span></td>
+              <td>{{ gate.gate_reason }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
       <div class="panel">
         <h3>正式发布</h3>
@@ -680,14 +760,29 @@ app.component("publish-view", {
   data() {
     return {
       form: { screen_id: 1, playlist_id: 1, window_id: 1, summary: "编排发布" },
-      shadowId: null, official: [], shadows: [], error: "", msg: ""
+      shadowId: null, official: [], shadows: [], gates: [], gate: null, error: "", msg: ""
     };
   },
   async mounted() { await this.reload(); },
+  computed: {
+    selectedGate() {
+      return this.gates.find(g => g.screen_id === Number(this.form.screen_id)) || null;
+    }
+  },
   methods: {
     async reload() {
-      this.official = (await SB.api("/api/publish/official")).items;
-      this.shadows = (await SB.api("/api/publish/shadows")).items;
+      const [official, shadows, lamps] = await Promise.all([
+        SB.api("/api/publish/official"),
+        SB.api("/api/publish/shadows"),
+        SB.api("/api/compliance/screens"),
+      ]);
+      this.official = official.items;
+      this.shadows = shadows.items;
+      this.gates = lamps.items;
+      this.refreshGate();
+    },
+    refreshGate() {
+      this.gate = this.selectedGate;
     },
     async official() {
       this.error = ""; this.msg = "";
@@ -711,7 +806,7 @@ app.component("publish-view", {
       } catch (e) { this.error = e.message; }
     }
   }
-});
+};
 '''
 
 VIEWS["panic_view.js"] = r'''

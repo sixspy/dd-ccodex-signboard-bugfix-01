@@ -5,9 +5,9 @@ window.SB_VIEWS["publish-view"] = {
     <div>
       <div class="panel">
         <h2>发布上屏</h2>
-        <p class="lead">甲：正式事务直写；乙：影子草案再升正。两边不得混用。</p>
+        <p class="lead">甲：正式事务直写；乙：影子草案再升正。两边不得混用。发布闸按库内分区快照联检「类型 × 风险」，低风险室外不得假绿。</p>
         <div class="row-form">
-          <input v-model.number="form.screen_id" type="number" placeholder="屏幕ID" />
+          <input v-model.number="form.screen_id" type="number" placeholder="屏幕ID" @change="refreshGate" />
           <input v-model.number="form.playlist_id" type="number" placeholder="清单ID" />
           <input v-model.number="form.window_id" type="number" placeholder="时段ID" />
           <input v-model="form.summary" placeholder="摘要" />
@@ -20,6 +20,23 @@ window.SB_VIEWS["publish-view"] = {
         </div>
         <p class="err" v-if="error">{{ error }}</p>
         <p v-if="msg">{{ msg }}</p>
+      </div>
+      <div class="panel" v-if="gate">
+        <h3>发布闸灯</h3>
+        <p class="lead">选中的屏幕所属分区合规状态（后端 /api/compliance/screens）。</p>
+        <table>
+          <thead><tr><th>屏幕</th><th>分区</th><th>类型</th><th>风险</th><th>闸灯</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>{{ gate.screen_code || gate.screen_id }}</td>
+              <td>{{ gate.zone_code }}</td>
+              <td>{{ gate.zone_type }}</td>
+              <td>{{ gate.risk_level }}</td>
+              <td><span class="badge" :class="gate.publishable ? '' : 'bad'">{{ gate.publishable ? "放行" : "阻断" }}</span></td>
+              <td>{{ gate.gate_reason }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
       <div class="panel">
         <h3>正式发布</h3>
@@ -49,14 +66,29 @@ window.SB_VIEWS["publish-view"] = {
   data() {
     return {
       form: { screen_id: 1, playlist_id: 1, window_id: 1, summary: "编排发布" },
-      shadowId: null, official: [], shadows: [], error: "", msg: ""
+      shadowId: null, official: [], shadows: [], gates: [], gate: null, error: "", msg: ""
     };
   },
   async mounted() { await this.reload(); },
+  computed: {
+    selectedGate() {
+      return this.gates.find(g => g.screen_id === Number(this.form.screen_id)) || null;
+    }
+  },
   methods: {
     async reload() {
-      this.official = (await SB.api("/api/publish/official")).items;
-      this.shadows = (await SB.api("/api/publish/shadows")).items;
+      const [official, shadows, lamps] = await Promise.all([
+        SB.api("/api/publish/official"),
+        SB.api("/api/publish/shadows"),
+        SB.api("/api/compliance/screens"),
+      ]);
+      this.official = official.items;
+      this.shadows = shadows.items;
+      this.gates = lamps.items;
+      this.refreshGate();
+    },
+    refreshGate() {
+      this.gate = this.selectedGate;
     },
     async official() {
       this.error = ""; this.msg = "";

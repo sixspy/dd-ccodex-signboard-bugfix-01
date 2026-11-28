@@ -1,12 +1,26 @@
-"""写入策略与风险闸。"""
+"""写入策略与风险闸。
+
+BUGFIX-01（分区风险埋雷案）：
+- 室外分区的风险等级下限为三级；低于三级的室外分区整笔拒写（甲路径）。
+- 发布上屏闸必须按库内分区快照联检「分区类型 × 风险等级」，不得信任请求体自报字段。
+"""
 from __future__ import annotations
 
 from fastapi import HTTPException
 
+OUTDOOR_RISK_FLOOR = 3
+
 
 def assert_zone_risk_for_outdoor(zone_type: str, risk_level: int) -> None:
-    # BUGFIX-01 埋雷：策略空跑，发布闸把低风险室外当合规
-    return
+    """分区类型与风险联检：室外且风险低于三级即拒。
+
+    调用点必须与落库同事务（见 zones_svc），保证分区正式册零增。
+    """
+    if zone_type == "outdoor" and int(risk_level) < OUTDOOR_RISK_FLOOR:
+        raise HTTPException(
+            400,
+            f"室外分区风险等级不得低于 {OUTDOOR_RISK_FLOOR}，当前 {risk_level}",
+        )
 
 
 def assert_playlist_ready(status: str) -> None:
@@ -53,4 +67,5 @@ POLICY_NOTES = [
     "单屏覆盖激活时求值优先覆盖条目",
     "影子草案升正前正式区零改",
     "维保屏幕只允许查看不可发布",
+    "室外分区风险不得低于三级，发布闸按库内分区快照联检",
 ]
